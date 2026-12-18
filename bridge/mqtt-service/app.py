@@ -75,6 +75,22 @@ MILESTONE_EVENT_TEMPLATE = (
     os.environ.get("MILESTONE_EVENT_TEMPLATE") or "{category};{train_id};{zone};{source_id};{state}"
 )
 
+# How alarms reach Milestone:
+#   tcp  = Generic Event over TCP (MILESTONE_HOST / MILESTONE_PORT), the default.
+#   rest = XProtect API Gateway over HTTPS (port 443): POST /api/rest/v1/events
+#          of a *user-defined event*, for networks where the TCP port is blocked.
+MILESTONE_MODE = (os.environ.get("MILESTONE_MODE") or "tcp").strip().lower()
+MILESTONE_API_URL = (os.environ.get("MILESTONE_API_URL") or "").strip().rstrip("/")
+MILESTONE_API_USER = os.environ.get("MILESTONE_API_USER", "")
+MILESTONE_API_PASSWORD = os.environ.get("MILESTONE_API_PASSWORD", "")
+# GUIDs of the user-defined events (GET /api/rest/v1/eventTypes, generatorSubtype UserDefined).
+MILESTONE_EVENT_IDS = {
+    "ALARM_HANDLE": (os.environ.get("MILESTONE_EVENT_ID_ALARM_HANDLE") or "").strip(),
+    "CALL_BUTTON": (os.environ.get("MILESTONE_EVENT_ID_CALL_BUTTON") or "").strip(),
+}
+# The XProtect server usually has a self-signed certificate.
+MILESTONE_VERIFY_TLS = (os.environ.get("MILESTONE_VERIFY_TLS") or "false").lower() == "true"
+
 # --- Doors --------------------------------------------------------------------
 # The door topic/payload is not confirmed yet. Any of these topic kinds are
 # treated as door messages; anything else lands in state["unhandled"] so the
@@ -273,19 +289,82 @@ def send_milestone_event(text):
         sock.sendall((text + "\r\n").encode("utf-8"))
 
 
+# --- Milestone over REST (API Gateway) ------------------------------------------
+_token = {"value": None, "expires_at": 0.0}
+_token_lock = threading.Lock()
+
+if MILESTONE_MODE == "rest" and not MILESTONE_VERIFY_TLS:
+    import urllib3
+    urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+
+
+def milestone_enabled():
+    if MILESTONE_MODE == "rest":
+        return bool(MILESTONE_API_URL and MILESTONE_API_USER)
+    return bool(MILESTONE_HOST)
+
+
+def get_milestone_token(force=False):
+    """Bearer token for a Milestone basic user; cached until shortly before it expires."""
+    with _token_lock:
+        if not force and _token["value"] and time.time() < _token["expires_at"] - 60:
+            return _token["value"]
+        resp = requests.post(
+            MILESTONE_API_URL + "/API/IDP/connect/token",
+            data={
+                "grant_type": "password",
+                "client_id": "GrantValidatorClient",
+                "username": MILESTONE_API_USER,
+                "password": MILESTONE_API_PASSWORD,
+            },
+            timeout=MILESTONE_TIMEOUT_SECONDS,
+            verify=MILESTONE_VERIFY_TLS,
+        )
+        resp.raise_for_status()
+        body = resp.json()
+        _token["value"] = body["access_token"]
+        _token["expires_at"] = time.time() + float(body.get("expires_in") or 3600)
+        return _token["value"]
+
+
+def send_milestone_rest_event(category, tag):
+    """Trigger the user-defined event of this category. A user-defined event has
+    no data, so train / zone / alarm source travel in `tag`."""
+    event_id = MILESTONE_EVENT_IDS.get(category)
+    if not event_id:
+        raise ValueError("no Milestone event id set for %s" % category)
+    body = {"type": event_id, "source": None, "datatype": "none", "tag": tag}
+    for attempt in (1, 2):
+        resp = requests.post(
+            MILESTONE_API_URL + "/api/rest/v1/events",
+            json=body,
+            headers={"Authorization": "Bearer " + get_milestone_token(force=(attempt == 2))},
+            timeout=MILESTONE_TIMEOUT_SECONDS,
+            verify=MILESTONE_VERIFY_TLS,
+        )
+        if resp.status_code == 401 and attempt == 1:
+            continue  # token expired or revoked: log in again once
+        resp.raise_for_status()
+        return
+
+
 def forward_alarm_to_milestone(alarm_id, category, train_id, payload):
     """Runs on its own thread: a slow/unreachable Milestone must never stall
     MQTT message handling."""
-    if not MILESTONE_HOST:
+    if not milestone_enabled():
         set_alarm_milestone_status(alarm_id, "disabled")
         return
-    if not payload.get("alarm_state") and not MILESTONE_SEND_OFF:
+    # A user-defined event cannot say "cleared": sending OFF would raise a second alarm.
+    if not payload.get("alarm_state") and (MILESTONE_MODE == "rest" or not MILESTONE_SEND_OFF):
         set_alarm_milestone_status(alarm_id, "skipped")
         return
     try:
         text = format_milestone_event(category, train_id, payload)
-        send_milestone_event(text)
-        log.info("Milestone event sent: %s", text)
+        if MILESTONE_MODE == "rest":
+            send_milestone_rest_event(category, text)
+        else:
+            send_milestone_event(text)
+        log.info("Milestone event sent (%s): %s", MILESTONE_MODE, text)
         set_alarm_milestone_status(alarm_id, "sent")
     except Exception as exc:  # noqa: BLE001 - any failure is recorded, not raised
         log.warning("Milestone event failed: %s", exc)
