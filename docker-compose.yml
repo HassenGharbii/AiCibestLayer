@@ -1,7 +1,14 @@
-# Single compose file for the AiCibestLayer repo. tx2 itself (GPU-dependent:
-# torch/opencv compiled for CUDA) stays on bare metal (venv/systemd on the
-# Jetson) — not worth containerizing here. Everything that CAN run in a
-# container does: the shared Postgres and the mqtt-service.
+# The whole AI server of one train (one Jetson), started with one command:
+#   docker compose up -d            (on the Jetson: images loaded by deploy/install.sh)
+#
+#   db            Postgres 16: databases "axivis" (tx2) and "mqtt_bridge" (mqtt-service)
+#   tx2           cameras -> YOLOX on the GPU -> line crossing; web page :8000
+#   mqtt-service  MDR-6 MQTT -> train state / alarms / equipment history,
+#                 alarms -> Milestone, starts/stops tx2 counting; API :8001
+#
+# tx2 and mqtt-service use host networking: they reach the cameras, the MDR-6,
+# Milestone and each other (localhost) without extra Docker networking.
+# Image tags come from CDGX_VERSION so an update / rollback is just a tag change.
 services:
   db:
     image: postgres:16-alpine
@@ -11,10 +18,10 @@ services:
       POSTGRES_DB: postgres
       POSTGRES_USER: ${POSTGRES_SUPERUSER:-postgres}
       POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:-postgres}
-    # Published to the host because mqtt-service (below) uses host
-    # networking to reach tx2 on bare metal, and reaches this via localhost.
+    # Only on the Jetson's loopback: tx2 and mqtt-service (host networking)
+    # reach it via localhost; nothing outside the Jetson needs the database.
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - db_data:/var/lib/postgresql/data
       - ./db-init:/docker-entrypoint-initdb.d:ro
@@ -24,8 +31,32 @@ services:
       timeout: 5s
       retries: 10
 
+  tx2:
+    build:
+      context: .
+      dockerfile: tx2/Dockerfile
+    image: cdgx/tx2:${CDGX_VERSION:-latest}
+    container_name: tx2_service
+    restart: always
+    # GPU access on a Jetson (JetPack 4.x NVIDIA container runtime).
+    runtime: nvidia
+    network_mode: host
+    pids_limit: 1024
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://axivis:axivis@localhost:${POSTGRES_PORT:-5432}/axivis
+      # Shown at the top of the web page (which train / which version).
+      TRAIN_ID: ${TRAIN_ID:-}
+      CDGX_VERSION: ${CDGX_VERSION:-}
+    volumes:
+      # Video files uploaded from the web page (tests); RTSP cameras need nothing.
+      - tx2_uploads:/opt/cdgx/tx2/uploads
+
   mqtt-service:
     build: ./bridge/mqtt-service
+    image: cdgx/mqtt-service:${CDGX_VERSION:-latest}
     container_name: mqtt_bridge_service
     restart: always
     # Host networking so this container can reach tx2 on the Jetson's own
@@ -53,9 +84,20 @@ services:
       MQTT_CAFILE: ${MQTT_CAFILE:-}
       MQTT_INSECURE: ${MQTT_INSECURE:-true}
       TX2_URL: ${TX2_URL:-http://localhost:8000}
+      TRAIN_ID: ${TRAIN_ID:-}
+      # Alarm handle (KSA) / call button (BA) -> Milestone Generic Event (TCP).
+      # Empty MILESTONE_HOST disables forwarding (alarms are still saved).
+      MILESTONE_HOST: ${MILESTONE_HOST:-}
+      MILESTONE_PORT: ${MILESTONE_PORT:-1234}
+      MILESTONE_SEND_OFF: ${MILESTONE_SEND_OFF:-true}
+      MILESTONE_EVENT_TEMPLATE: ${MILESTONE_EVENT_TEMPLATE:-}
+      ALARM_HANDLE_TYPES: ${ALARM_HANDLE_TYPES:-KSA}
+      CALL_BUTTON_TYPES: ${CALL_BUTTON_TYPES:-BA}
+      DOOR_TOPIC_KINDS: ${DOOR_TOPIC_KINDS:-doors,door,door_state}
     volumes:
       # Only needed if MQTT_INSECURE=false and real cert verification is wanted.
       - ${MQTT_CAFILE_HOST:-/dev/null}:/certs/ca.crt:ro
 
 volumes:
   db_data:
+  tx2_uploads:

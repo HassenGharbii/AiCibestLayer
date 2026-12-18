@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Plan de déploiement – Serveur IA embarqué CDGX</title>
+<style>
+  @page { size: A4; margin: 18mm 16mm 18mm 16mm; }
+  body { font-family: "Segoe UI", Arial, sans-serif; font-size: 10.5pt; color: #1f2933; line-height: 1.45; }
+  h1 { font-size: 20pt; margin: 0 0 4px 0; color: #0b3d63; }
+  .subtitle { color: #52606d; margin-bottom: 14px; }
+  .meta { border-top: 2px solid #0b3d63; border-bottom: 1px solid #cbd2d9; padding: 6px 0; margin-bottom: 16px; font-size: 9.5pt; color: #3e4c59; }
+  .meta span { margin-right: 22px; }
+  h2 { font-size: 13.5pt; color: #0b3d63; border-bottom: 1px solid #cbd2d9; padding-bottom: 3px; margin-top: 20px; page-break-after: avoid; }
+  h3 { font-size: 11pt; color: #243b53; margin: 12px 0 4px; page-break-after: avoid; }
+  table { border-collapse: collapse; width: 100%; margin: 6px 0 10px; font-size: 9.5pt; page-break-inside: avoid; }
+  th, td { border: 1px solid #cbd2d9; padding: 4px 6px; text-align: left; vertical-align: top; }
+  th { background: #e4ecf4; }
+  code { font-family: Consolas, monospace; font-size: 9pt; background: #f0f4f8; padding: 0 3px; }
+  .ok { color: #1e7b34; font-weight: 600; }
+  .wip { color: #b26b00; font-weight: 600; }
+  .todo { color: #9b1c1c; font-weight: 600; }
+  .box { border: 1px solid #9fb3c8; background: #f5f8fb; padding: 8px 10px; margin: 8px 0; page-break-inside: avoid; }
+  .warn { border-left: 4px solid #b26b00; background: #fff8eb; padding: 6px 10px; margin: 8px 0; page-break-inside: avoid; }
+  ol, ul { margin: 4px 0 8px 0; padding-left: 20px; }
+  li { margin: 2px 0; }
+  .diagram { font-family: Consolas, monospace; font-size: 8.6pt; white-space: pre; background: #f5f8fb; border: 1px solid #cbd2d9; padding: 8px; page-break-inside: avoid; }
+  .check li { list-style: none; margin-left: -16px; }
+  .check li::before { content: "☐  "; }
+</style>
+</head>
+<body>
+
+<h1>Plan de déploiement</h1>
+<div class="subtitle">Serveur IA embarqué (Jetson) – flotte de trains CDGX</div>
+<div class="meta">
+  <span><b>Auteur :</b> Hassene Gharbi (SIITEP Axone)</span>
+  <span><b>Date :</b> 17/12/2026</span>
+  <span><b>Version :</b> 1.1 (projet)</span>
+</div>
+
+
+<h2>1. Objet</h2>
+<p>Ce document décrit comment déployer la solution IA sur tous les trains. Chaque train (ou voiture) possède un Jetson et ses caméras.
+La solution fonctionne déjà sur un Jetson de référence. Elle est maintenant <b>entièrement packagée en Docker</b> et s'installe
+<b>sans internet</b> avec un seul fichier. Le principe proposé : <b>valider sur un train pilote, préparer une image « maître », la cloner
+sur les autres Jetson, puis régler le nom du train et les caméras.</b></p>
+
+<h2>2. Fonctions concernées et état actuel</h2>
+<table>
+  <tr><th style="width:34%">Fonction</th><th style="width:20%">État</th><th>Commentaire</th></tr>
+  <tr><td>Comptage par franchissement de ligne</td><td class="ok">Déployé, fonctionne</td><td>Sur le Jetson de référence (hors Docker aujourd'hui).</td></tr>
+  <tr><td>Page web de configuration des caméras</td><td class="wip">Refaite, à valider</td><td>En français ; ajout d'une caméra en 3 étapes (tester, tracer la ligne, enregistrer), modification d'une ligne, affichage du train / Jetson / IP. Caméras et lignes conservées après redémarrage.</td></tr>
+  <tr><td>État du train (en station, cabine active…)</td><td class="ok">Déployé</td><td>Reçu du MDR-6 (MQTT), historisé, affiché sur l'interface.</td></tr>
+  <tr><td>Poignée d'alarme et bouton d'appel vers Milestone</td><td class="wip">Développé, en attente réseau</td><td>Fonctionne côté Jetson et côté Milestone séparément. Le flux TCP Jetson → Milestone (port 1234) est bloqué par un pare-feu réseau. Le nom du train (<code>TRAIN_ID</code>) est inclus dans chaque message.</td></tr>
+  <tr><td>Packaging Docker + installation hors ligne</td><td class="wip">Écrit, à tester sur Jetson</td><td>Les 3 services en Docker (dont le comptage sur GPU), scripts de construction, d'installation et de vérification.</td></tr>
+  <tr><td>Historique équipements / état du train</td><td class="wip">Base + API faites</td><td>Écran de consultation avec filtre de date à faire.</td></tr>
+  <tr><td>Détection de mouvement de foule</td><td class="todo">À faire</td><td>Basée sur le suivi existant (vitesse anormale d'un groupe).</td></tr>
+  <tr><td>Objet abandonné (déclenchement)</td><td class="todo">À faire</td><td>L'analyse est faite par la caméra ; le serveur fournit le déclencheur « train à l'arrêt en station » après un délai réglable.</td></tr>
+</table>
+<p>La supervision des caméras et du Jetson (ping, disponibilité) est assurée par le dashboard Cibest existant.
+Les fonctions suivantes seront ajoutées par mise à jour (voir §8).</p>
+
+<h2>3. Architecture retenue</h2>
+<h3>3.1 Choix : un Jetson autonome par train</h3>
+<p>Chaque Jetson fonctionne seul, sans dépendre d'un serveur central :</p>
+<ul>
+  <li>il lit ses caméras et fait la détection / le comptage en local ;</li>
+  <li>il se connecte au MDR-6 de son train (MQTT) pour l'état du train et les alarmes ;</li>
+  <li>il garde son historique dans sa propre base de données ;</li>
+  <li>il envoie directement les alarmes au serveur Milestone.</li>
+</ul>
+<p><b>Pourquoi ce choix :</b> c'est l'architecture qui fonctionne déjà ; un train continue à fonctionner même sans liaison sol ;
+pas de nouveau serveur à installer pour démarrer. Un <b>serveur central de supervision</b> (vue de toute la flotte, historique regroupé)
+reste possible plus tard (phase 4) sans changer ce qui est installé dans les trains. Le détail est dans le document « Architecture ».</p>
+
+<h3>3.2 Composants sur chaque Jetson (tous dans Docker)</h3>
+<div class="diagram">  Caméras (RTSP) ──► tx2 : détection + comptage (YOLOX, GPU) ──► page web + API :8000
+                          ▲                                        (caméras, lignes, état train)
+                          │ start / stop comptage
+  MDR-6 (MQTT :8883) ──► mqtt-service ──► PostgreSQL (local) ──► API historique :8001
+                          │
+                          └──► Milestone (Événement générique, TCP :1234)</div>
+<table>
+  <tr><th style="width:22%">Composant</th><th style="width:22%">Exécution</th><th>Rôle</th></tr>
+  <tr><td>tx2</td><td>Conteneur Docker (GPU NVIDIA)</td><td>Lecture des caméras, détection, comptage, page web de configuration (port 8000).</td></tr>
+  <tr><td>mqtt-service</td><td>Conteneur Docker</td><td>Réception MQTT du MDR-6, démarrage/arrêt du comptage, envoi vers Milestone, API historique (port 8001).</td></tr>
+  <tr><td>PostgreSQL</td><td>Conteneur Docker</td><td>Base locale (accessible uniquement depuis le Jetson) : caméras, lignes, passages, état du train, alarmes, équipements.</td></tr>
+</table>
+<p>Tous les services redémarrent automatiquement au démarrage du Jetson. Une seule commande les démarre (<code>docker compose up -d</code>).</p>
+
+<h2>4. Méthode d'installation</h2>
+<h3>4.1 Paquet d'installation hors ligne</h3>
+<ol>
+  <li><b>Construction</b> (sur un PC ou un Jetson avec internet) : <code>deploy/build-images.sh 1.0.0</code> produit un seul fichier
+      <code>cdgx-1.0.0.tar.gz</code> (images Docker + configuration + scripts).</li>
+  <li><b>Copie</b> du fichier sur le Jetson (clé USB ou réseau).</li>
+  <li><b>Installation</b> : <code>sudo ./install.sh</code>. Installe dans <code>/opt/cdgx</code>. À la première installation, crée le fichier
+      de réglages <code>/opt/cdgx/.env</code> à compléter, puis relancer le script.</li>
+  <li><b>Vérification</b> : <code>/opt/cdgx/check.sh</code> contrôle les conteneurs, le GPU, la réception MDR-6 et l'accès à Milestone.</li>
+</ol>
+<p>Ce paquet sert à la première installation (train pilote, image maître) et à toutes les mises à jour.</p>
+
+<h3>4.2 Préparer l'image maître (une seule fois)</h3>
+<ol>
+  <li>Installer le paquet validé sur le Jetson de référence et vérifier que tout démarre seul après un redémarrage.</li>
+  <li>Mettre les réglages communs à tous les trains dans <code>/opt/cdgx/.env</code> : adresse Milestone, port, options.</li>
+  <li><b>Nettoyer les données propres au train de référence</b> : vider la base (comptages, historique, alarmes), supprimer les caméras et
+      lignes configurées, les vidéos de test et les journaux. Sinon chaque clone démarrerait avec l'historique d'un autre train.</li>
+  <li>Noter la version (ex. <code>image-ia-v1.0</code>) et garder une copie de l'image en lieu sûr.</li>
+</ol>
+
+<h3>4.3 Cloner</h3>
+<ol>
+  <li>Faire une sauvegarde complète du Jetson maître avec l'outil de sauvegarde / restauration NVIDIA (L4T) ou une copie du disque.</li>
+  <li>Restaurer cette image sur chaque Jetson cible.</li>
+  <li>Condition : <b>les Jetson cibles doivent être du même modèle et de la même version JetPack</b> que le Jetson maître. Sinon, il faut
+      une image par modèle (le paquet d'installation reste le même si le modèle est compatible).</li>
+</ol>
+
+<h3>4.4 Réglages après clonage (sur chaque Jetson)</h3>
+<table>
+  <tr><th style="width:30%">Élément</th><th style="width:22%">Où</th><th>Action</th></tr>
+  <tr><td>Nom de la machine</td><td>Système</td><td>Donner un nom unique (ex. <code>jetson-train-012</code>).</td></tr>
+  <tr><td>Identité système</td><td>Système</td><td>Régénérer l'identifiant machine et les clés SSH (sinon tous les clones ont la même identité).</td></tr>
+  <tr><td>Adresse IP</td><td>Système</td><td>Seulement si le réseau du train l'exige.</td></tr>
+  <tr><td>Nom du train</td><td><code>/opt/cdgx/.env</code></td><td><code>TRAIN_ID=RAME-012</code> (exemple). Utilisé dans la base et dans chaque message Milestone.</td></tr>
+  <tr><td>Accès MDR-6 / Milestone</td><td><code>/opt/cdgx/.env</code></td><td>Vérifier adresse et identifiants si différents du train de référence.</td></tr>
+  <tr><td>Caméras et lignes de comptage</td><td>Page web <code>http://&lt;IP&nbsp;Jetson&gt;:8000</code></td><td>« Ajouter une caméra » : saisir l'adresse RTSP, tester, tracer la ligne, enregistrer.</td></tr>
+</table>
+<p>En haut de la page web s'affichent le <b>nom du train, le nom du Jetson, son adresse IP et la version installée</b> : on sait toujours sur quel Jetson on travaille.</p>
+
+<h2>5. Prérequis réseau (par train)</h2>
+<table>
+  <tr><th style="width:30%">Flux</th><th style="width:30%">Source → Destination</th><th>Remarque</th></tr>
+  <tr><td>MQTT (TLS) 8883</td><td>Jetson → MDR-6 du train</td><td>Déjà en place sur le train de référence.</td></tr>
+  <tr><td>RTSP</td><td>Jetson → caméras du train</td><td>Flux vidéo pour la détection.</td></tr>
+  <tr><td>TCP 1234</td><td>Jetson → serveur Milestone</td><td><b>Actuellement bloqué</b> pour le Jetson de référence. À ouvrir pour <b>chaque</b> Jetson, ou pour tout le sous-réseau des trains.</td></tr>
+  <tr><td>HTTP 8000 / 8001</td><td>Poste d'exploitation, dashboard Cibest → Jetson</td><td>Page web de configuration, comptages, vidéo, état du train et historique.</td></tr>
+</table>
+<p>Côté Milestone, chaque adresse IP de Jetson doit aussi être ajoutée à la liste des adresses autorisées de la source « Événements génériques ».
+La base de données n'est pas accessible depuis le réseau.</p>
+
+<h2>6. Recette d'un train (checklist)</h2>
+<ul class="check">
+  <li><code>check.sh</code> : tous les contrôles OK (3 conteneurs actifs, GPU visible, état train reçu, Milestone joignable).</li>
+  <li>Après un redémarrage du Jetson, les 3 services repartent seuls et les caméras / lignes sont toujours là.</li>
+  <li>La page web affiche le bon nom de train, le bon Jetson et la bonne IP.</li>
+  <li>L'état du train se met à jour (en station / en marche) ; le comptage passe en « actif » en station.</li>
+  <li>Chaque caméra affiche une image ; un passage devant la ligne est compté dans le bon sens.</li>
+  <li>Poignée d'alarme activée → alarme « Poignée d'alarme » dans Milestone, avec le nom du train.</li>
+  <li>Bouton d'appel activé → alarme « Bouton d'appel » dans Milestone.</li>
+  <li>L'API historique (port 8001) retourne les événements du test.</li>
+  <li>La base ne contient aucune donnée d'un autre train.</li>
+  <li>Fiche du train remplie (nom, IP, numéro de train, version installée, caméras, date, testeur).</li>
+</ul>
+
+<h2>7. Déroulement par phases</h2>
+<table>
+  <tr><th style="width:20%">Phase</th><th>Contenu</th><th style="width:28%">Condition pour passer à la suite</th></tr>
+  <tr><td><b>0. Pilote</b></td><td>Construire le paquet v1.0, l'installer sur le Jetson de référence (à la place de l'installation manuelle actuelle), ouvrir le flux Milestone, dérouler la recette.</td><td>Recette §6 réussie sur 1 train.</td></tr>
+  <tr><td><b>1. Image maître</b></td><td>Préparation et nettoyage (§4.2), sauvegarde de l'image v1.0.</td><td>Image restaurée et validée sur un 2<sup>e</sup> Jetson.</td></tr>
+  <tr><td><b>2. Déploiement progressif</b></td><td>Clonage + réglages (§4.4) + recette, par petits lots de trains.</td><td>Chaque lot validé avant le suivant.</td></tr>
+  <tr><td><b>3. Nouvelles fonctions</b></td><td>Foule, objet abandonné, écran historique : livrés par mise à jour (§8).</td><td>Validées d'abord sur le train pilote.</td></tr>
+  <tr><td><b>4. Supervision centrale (option)</b></td><td>Serveur sol qui regroupe l'état et l'historique de tous les trains.</td><td>À décider avec le client.</td></tr>
+</table>
+
+<h2>8. Mises à jour et retour arrière</h2>
+<ul>
+  <li><b>Les Jetson n'ont pas d'accès internet</b> : chaque mise à jour est un nouveau paquet <code>cdgx-&lt;version&gt;.tar.gz</code>,
+      installé avec <code>sudo ./install.sh</code>, sur place ou via le réseau du dépôt s'il est accessible.</li>
+  <li>La mise à jour <b>conserve les données et les réglages</b> du train (<code>.env</code>, caméras, lignes, historique).</li>
+  <li>Chaque mise à jour est d'abord validée sur le train pilote, puis appliquée aux autres trains.</li>
+  <li><b>Retour arrière</b> : relancer <code>install.sh</code> du paquet précédent (garder le paquet précédent sur le Jetson).</li>
+  <li>La version installée s'affiche dans la page web ; un registre indique pour chaque train la version installée.</li>
+</ul>
+
+<h2>9. Points ouverts</h2>
+<h3>9.1 Avant la mise en pré-production</h3>
+<ul>
+  <li>Construire et tester le paquet sur le Jetson de référence (le packaging Docker du comptage n'a pas encore tourné sur un Jetson).</li>
+  <li>Arrêter l'ancien service de comptage installé hors Docker (le script d'installation le détecte).</li>
+  <li>Faire le ménage des anciennes caméras de test enregistrées en base (elles seraient toutes relancées au démarrage).</li>
+  <li>Choisir le format du nom de train (<code>TRAIN_ID</code>) avec l'équipe Milestone.</li>
+</ul>
+<h3>9.2 Autres points à confirmer</h3>
+<ul>
+  <li>Ouverture réseau TCP 1234 vers Milestone pour tous les Jetson (bloquant pour les alarmes).</li>
+  <li>Modèle de Jetson et version JetPack identiques sur tous les trains (condition du clonage).</li>
+  <li>Nombre de trains / voitures et nombre de Jetson par train.</li>
+  <li>Accès réseau aux Jetson pour la maintenance (dépôt, VPN) ou uniquement sur place.</li>
+  <li>Comportement attendu dans Milestone pour chaque alarme, et envoi ou non du message de fin d'alarme (OFF).</li>
+  <li>Besoin ou non d'une supervision centrale (phase 4).</li>
+  <li>Sécurité : remplacer les mots de passe par défaut (base, MQTT) et activer la vérification du certificat MQTT avant la mise en service.</li>
+</ul>
+
+</body>
+</html>

@@ -17,3 +17,6 @@ Thumbs.db
 # IDE
 .vscode/
 .idea/
+
+# Offline deployment bundles (deploy/build-images.sh)
+deploy/dist/

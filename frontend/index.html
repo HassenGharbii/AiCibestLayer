@@ -1,88 +1,123 @@
 <!doctype html>
-<html lang="en">
+<html lang="fr">
 <head>
   <meta charset="utf-8" />
-  <title>Axivis RT — CDGX Counter Dashboard</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Serveur IA — Comptage passagers</title>
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
-  <header>
-    <h1>Axivis RT — Line-Crossing Counter</h1>
-    <div id="train-badge" class="badge badge-unknown">Train state: unknown</div>
+  <header class="topbar">
+    <div>
+      <h1>Serveur IA — Comptage passagers</h1>
+      <div id="identity" class="identity">
+        <span class="chip"><b>Train</b> <span id="id-train">—</span></span>
+        <span class="chip"><b>Jetson</b> <span id="id-host">—</span></span>
+        <span class="chip"><b>IP</b> <span id="id-ip">—</span></span>
+        <span class="chip muted"><b>Version</b> <span id="id-version">—</span></span>
+      </div>
+    </div>
+    <div id="train-badge" class="badge badge-unknown">État du train : inconnu</div>
   </header>
 
-  <section id="train-panel" class="card">
-    <h2>Train state</h2>
-    <div class="grid" id="train-fields">
-      <div>Station <strong id="tf-station">—</strong></div>
-      <div>Destination <strong id="tf-destination">—</strong></div>
-      <div>Trip <strong id="tf-trip">—</strong></div>
-      <div>Speed <strong id="tf-speed">—</strong></div>
-      <div>Cab active <strong id="tf-cab">—</strong></div>
-      <div>Position <strong id="tf-pos">—</strong></div>
-      <div>In station <strong id="tf-in-station">—</strong></div>
-      <div>Updated <strong id="tf-updated">—</strong></div>
+  <main>
+    <section class="card">
+      <h2>État du train</h2>
+      <div class="grid">
+        <div>En station <strong id="tf-in-station">—</strong></div>
+        <div>Cabine active <strong id="tf-cab">—</strong></div>
+        <div>Vitesse <strong id="tf-speed">—</strong></div>
+        <div>Station <strong id="tf-station">—</strong></div>
+        <div>Destination <strong id="tf-destination">—</strong></div>
+        <div>Mission <strong id="tf-trip">—</strong></div>
+        <div>Position <strong id="tf-pos">—</strong></div>
+        <div>Mis à jour <strong id="tf-updated">—</strong></div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Caméras <span id="cam-count" class="count"></span></h2>
+        <button type="button" id="add-btn">+ Ajouter une caméra</button>
+      </div>
+      <p class="hint">Le comptage démarre et s'arrête automatiquement : il est actif quand le train est en station et la cabine active.
+        Les caméras et les lignes sont enregistrées sur le Jetson et rechargées après un redémarrage.</p>
+      <div id="cameras" class="cameras"></div>
+      <div id="cameras-empty" class="empty" style="display:none;">Aucune caméra. Cliquez sur « Ajouter une caméra ».</div>
+    </section>
+  </main>
+
+  <!-- Add / edit camera -->
+  <div id="editor" class="overlay" style="display:none;">
+    <div class="dialog">
+      <div class="dialog-head">
+        <h2 id="editor-title">Ajouter une caméra</h2>
+        <button type="button" class="icon" id="editor-close" title="Fermer">✕</button>
+      </div>
+
+      <form id="editor-form" autocomplete="off">
+        <div class="step">
+          <div class="step-num">1</div>
+          <div class="step-body">
+            <h3>Caméra</h3>
+            <div class="row">
+              <label class="grow-1">Nom
+                <input name="cam_name" required placeholder="ex. Voiture 1 — porte avant" />
+              </label>
+              <label class="grow-2" id="rtsp-label">Adresse RTSP
+                <input name="rtsp" placeholder="rtsp://utilisateur:motdepasse@192.168.1.10:554/stream1" />
+              </label>
+            </div>
+            <details id="advanced-source">
+              <summary>Avancé : utiliser une vidéo de test au lieu d'une caméra</summary>
+              <div class="row">
+                <input type="file" id="file-input" accept="video/*" />
+                <button type="button" class="secondary" id="upload-btn">Envoyer la vidéo</button>
+                <span id="upload-hint" class="hint"></span>
+              </div>
+            </details>
+            <div class="row">
+              <button type="button" id="preview-btn">Tester la caméra</button>
+              <span id="preview-hint" class="hint"></span>
+            </div>
+          </div>
+        </div>
+
+        <div class="step" id="step-draw">
+          <div class="step-num">2</div>
+          <div class="step-body">
+            <h3>Ligne de comptage</h3>
+            <div class="row">
+              <label>Type
+                <select name="config_type">
+                  <option value="line_crossing">Ligne de passage (personnes)</option>
+                  <option value="zone_occupancy">Zone d'occupation</option>
+                  <option value="vehicle_counting">Ligne de passage (véhicules)</option>
+                </select>
+              </label>
+              <span id="points-hint" class="hint"></span>
+            </div>
+            <div class="canvas-wrap">
+              <canvas id="preview-canvas"></canvas>
+              <div id="canvas-placeholder" class="placeholder">Testez la caméra pour afficher une image, puis cliquez pour tracer la ligne.</div>
+            </div>
+            <div class="row">
+              <button type="button" class="secondary" id="clear-points-btn">Effacer la ligne</button>
+              <button type="button" class="secondary" id="flip-direction-btn">Inverser entrée / sortie</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="dialog-foot">
+          <span id="save-hint" class="hint"></span>
+          <button type="button" class="secondary" id="cancel-btn">Annuler</button>
+          <button type="submit" id="save-btn" disabled>Enregistrer</button>
+        </div>
+      </form>
     </div>
-  </section>
+  </div>
 
-  <section class="card">
-    <h2>New instance</h2>
-    <form id="create-form">
-      <label>Name <input name="name" required value="Line 1" /></label>
-      <label>Source type
-        <select name="source_type">
-          <option value="rtsp">RTSP</option>
-          <option value="file">Uploaded file</option>
-        </select>
-      </label>
-      <label id="source-uri-label">Source URI <input name="source_uri" placeholder="rtsp://..." required /></label>
-      <div id="file-upload-row" class="preview-row" style="display:none;">
-        <input type="file" id="file-input" accept="video/*" />
-        <button type="button" id="upload-btn">Upload</button>
-        <span id="upload-hint" class="hint"></span>
-      </div>
-      <label>Config type
-        <select name="config_type">
-          <option value="line_crossing">Line crossing</option>
-          <option value="zone_occupancy">Zone occupancy</option>
-          <option value="vehicle_counting">Vehicle counting</option>
-        </select>
-      </label>
-
-      <div class="preview-row">
-        <button type="button" id="preview-btn">Load preview from source</button>
-        <span id="preview-hint" class="hint">Loads one frame, then click on the image to draw the line/zone.</span>
-      </div>
-      <canvas id="preview-canvas"></canvas>
-      <div id="points-hint" class="hint"></div>
-      <button type="button" id="clear-points-btn" class="secondary" style="display:none;">Clear points</button>
-      <button type="button" id="flip-direction-btn" class="secondary" style="display:none;">Flip in/out direction</button>
-
-      <fieldset id="line-fields">
-        <label>P1 x,y <input name="p1" value="0,240" /></label>
-        <label>P2 x,y <input name="p2" value="640,240" /></label>
-      </fieldset>
-      <label>Frame width <input name="frame_width" type="number" value="640" /></label>
-      <label>Frame height <input name="frame_height" type="number" value="480" /></label>
-      <button type="submit">Create</button>
-    </form>
-  </section>
-
-  <section class="card">
-    <h2>Instances</h2>
-    <table id="instances-table">
-      <thead>
-        <tr>
-          <th>Name</th><th>Status</th><th>Counting</th>
-          <th>In</th><th>Out</th><th>Current</th><th>Total</th>
-          <th>Stream</th><th>Actions</th>
-        </tr>
-      </thead>
-      <tbody id="instances-body"></tbody>
-    </table>
-  </section>
-
-  <div id="stream-modal" class="modal-overlay">
+  <div id="stream-modal" class="overlay zoom">
     <img id="stream-modal-img" alt="" />
   </div>
 

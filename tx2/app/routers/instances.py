@@ -38,6 +38,14 @@ def get_events(instance_id: str) -> List[CrossingEvent]:
     return events
 
 
+@router.put("/{instance_id}", response_model=Instance)
+def update_instance(instance_id: str, req: InstanceCreate) -> Instance:
+    instance = manager.update(instance_id, req)
+    if not instance:
+        raise HTTPException(404, "instance not found")
+    return instance
+
+
 @router.delete("/{instance_id}")
 def delete_instance(instance_id: str) -> dict:
     if not manager.delete(instance_id):

@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Architecture – Serveur IA embarqué CDGX</title>
+<style>
+  @page { size: A4 landscape; margin: 12mm 14mm; }
+  body { font-family: "Segoe UI", Arial, sans-serif; font-size: 10pt; color: #1f2933; line-height: 1.4; margin: 0; }
+  h1 { font-size: 17pt; margin: 0; color: #0b3d63; }
+  .subtitle { color: #52606d; margin: 2px 0 8px; font-size: 9.5pt; }
+  h2 { font-size: 12.5pt; color: #0b3d63; border-bottom: 1px solid #cbd2d9; padding-bottom: 2px; margin: 10px 0 6px; page-break-after: avoid; }
+  h3 { font-size: 10.5pt; color: #243b53; margin: 8px 0 3px; }
+  .page { page-break-after: always; }
+  .page:last-child { page-break-after: auto; }
+  svg text { font-family: "Segoe UI", Arial, sans-serif; }
+  table { border-collapse: collapse; width: 100%; font-size: 9pt; margin: 4px 0 8px; page-break-inside: avoid; }
+  th, td { border: 1px solid #cbd2d9; padding: 3px 6px; text-align: left; vertical-align: top; }
+  th { background: #e4ecf4; }
+  code { font-family: Consolas, monospace; font-size: 8.6pt; background: #f0f4f8; padding: 0 3px; }
+  .cols { display: flex; gap: 18px; }
+  .cols > div { flex: 1; }
+  ol { margin: 2px 0 6px; padding-left: 18px; }
+  li { margin: 1px 0; }
+  .compact { font-size: 9.2pt; line-height: 1.32; }
+  .compact h2 { margin-top: 6px; }
+  .compact h3 { margin: 5px 0 2px; }
+  .compact td, .compact th { padding: 2px 5px; }
+  .legend span { display: inline-block; margin-right: 16px; font-size: 9pt; }
+  .sw { display: inline-block; width: 12px; height: 12px; border-radius: 2px; vertical-align: -2px; margin-right: 4px; border: 1px solid #52606d; }
+</style>
+</head>
+<body>
+
+<div class="page">
+<h1>Architecture du serveur IA embarqué</h1>
+<div class="subtitle">Version pré-production · plusieurs trains, un Jetson par train · Hassene Gharbi (SIITEP Axone) · 17/12/2026</div>
+
+<h2>1. Vue d'ensemble : plusieurs trains en même temps</h2>
+<svg viewBox="0 0 1000 500" width="100%" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <marker id="fa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#334e68"/>
+    </marker>
+    <marker id="fo" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#c2410c"/>
+    </marker>
+  </defs>
+
+  <!-- Network band -->
+  <rect x="505" y="20" width="60" height="470" rx="6" fill="#fff4e6" stroke="#f0b47a"/>
+  <text x="535" y="255" font-size="11" fill="#9a4a00" text-anchor="middle" transform="rotate(-90 535 255)">Réseau train ↔ sol (pare-feu)</text>
+
+  <!-- Train cards: y = 20, 175, 345 -->
+  <g id="train1">
+    <rect x="10" y="20" width="470" height="135" rx="8" fill="#f5f8fb" stroke="#9fb3c8" stroke-width="1.5"/>
+    <text x="24" y="42" font-size="13" font-weight="700" fill="#0b3d63">Train 1</text>
+    <rect x="24" y="55" width="120" height="38" rx="5" fill="#fff" stroke="#52606d"/>
+    <text x="84" y="79" font-size="10.5" text-anchor="middle">Caméras (RTSP)</text>
+    <rect x="24" y="103" width="120" height="38" rx="5" fill="#fff" stroke="#52606d"/>
+    <text x="84" y="127" font-size="10.5" text-anchor="middle">MDR-6 (MQTT)</text>
+    <line x1="144" y1="74" x2="188" y2="90" stroke="#334e68" stroke-width="1.6" marker-end="url(#fa)"/>
+    <line x1="144" y1="122" x2="188" y2="108" stroke="#334e68" stroke-width="1.6" marker-end="url(#fa)"/>
+    <rect x="190" y="55" width="275" height="86" rx="6" fill="#e3f4e8" stroke="#1e7b34" stroke-width="1.5"/>
+    <text x="204" y="75" font-size="11.5" font-weight="700">Jetson 1 · TRAIN_ID = RAME-001</text>
+    <text x="204" y="93" font-size="10" fill="#243b53">tx2 (comptage GPU) · mqtt-service · base locale</text>
+    <text x="204" y="109" font-size="10" fill="#243b53">page web :8000 · API :8001</text>
+    <text x="204" y="128" font-size="10" fill="#52606d">IP propre à ce train</text>
+  </g>
+  <g transform="translate(0,155)">
+    <rect x="10" y="20" width="470" height="135" rx="8" fill="#f5f8fb" stroke="#9fb3c8" stroke-width="1.5"/>
+    <text x="24" y="42" font-size="13" font-weight="700" fill="#0b3d63">Train 2</text>
+    <rect x="24" y="55" width="120" height="38" rx="5" fill="#fff" stroke="#52606d"/>
+    <text x="84" y="79" font-size="10.5" text-anchor="middle">Caméras (RTSP)</text>
+    <rect x="24" y="103" width="120" height="38" rx="5" fill="#fff" stroke="#52606d"/>
+    <text x="84" y="127" font-size="10.5" text-anchor="middle">MDR-6 (MQTT)</text>
+    <line x1="144" y1="74" x2="188" y2="90" stroke="#334e68" stroke-width="1.6" marker-end="url(#fa)"/>
+    <line x1="144" y1="122" x2="188" y2="108" stroke="#334e68" stroke-width="1.6" marker-end="url(#fa)"/>
+    <rect x="190" y="55" width="275" height="86" rx="6" fill="#e3f4e8" stroke="#1e7b34" stroke-width="1.5"/>
+    <text x="204" y="75" font-size="11.5" font-weight="700">Jetson 2 · TRAIN_ID = RAME-002</text>
+    <text x="204" y="93" font-size="10" fill="#243b53">tx2 (comptage GPU) · mqtt-service · base locale</text>
+    <text x="204" y="109" font-size="10" fill="#243b53">page web :8000 · API :8001</text>
+    <text x="204" y="128" font-size="10" fill="#52606d">IP propre à ce train</text>
+  </g>
+  <text x="245" y="327" font-size="22" font-weight="700" fill="#9fb3c8" text-anchor="middle">⋮</text>
+  <g transform="translate(0,325)">
+    <rect x="10" y="20" width="470" height="135" rx="8" fill="#f5f8fb" stroke="#9fb3c8" stroke-width="1.5"/>
+    <text x="24" y="42" font-size="13" font-weight="700" fill="#0b3d63">Train N</text>
+    <rect x="24" y="55" width="120" height="38" rx="5" fill="#fff" stroke="#52606d"/>
+    <text x="84" y="79" font-size="10.5" text-anchor="middle">Caméras (RTSP)</text>
+    <rect x="24" y="103" width="120" height="38" rx="5" fill="#fff" stroke="#52606d"/>
+    <text x="84" y="127" font-size="10.5" text-anchor="middle">MDR-6 (MQTT)</text>
+    <line x1="144" y1="74" x2="188" y2="90" stroke="#334e68" stroke-width="1.6" marker-end="url(#fa)"/>
+    <line x1="144" y1="122" x2="188" y2="108" stroke="#334e68" stroke-width="1.6" marker-end="url(#fa)"/>
+    <rect x="190" y="55" width="275" height="86" rx="6" fill="#e3f4e8" stroke="#1e7b34" stroke-width="1.5"/>
+    <text x="204" y="75" font-size="11.5" font-weight="700">Jetson N · TRAIN_ID = RAME-0NN</text>
+    <text x="204" y="93" font-size="10" fill="#243b53">tx2 (comptage GPU) · mqtt-service · base locale</text>
+    <text x="204" y="109" font-size="10" fill="#243b53">page web :8000 · API :8001</text>
+    <text x="204" y="128" font-size="10" fill="#52606d">IP propre à ce train</text>
+  </g>
+
+  <!-- Ground -->
+  <rect x="600" y="30" width="390" height="120" rx="8" fill="#fff" stroke="#4c3d73" stroke-width="1.5"/>
+  <text x="795" y="55" font-size="13" font-weight="700" text-anchor="middle">Milestone XProtect (un seul serveur)</text>
+  <text x="795" y="75" font-size="10" text-anchor="middle" fill="#52606d">reçoit les alarmes de TOUS les Jetson (TCP :1234)</text>
+  <text x="795" y="92" font-size="10" text-anchor="middle" fill="#52606d">chaque message contient le nom du train :</text>
+  <text x="795" y="110" font-size="10" text-anchor="middle" font-family="Consolas, monospace" fill="#243b53">ALARM_HANDLE;RAME-002;Ve1;Ve1Sai1;ON</text>
+  <text x="795" y="132" font-size="10" text-anchor="middle" fill="#c2410c">IP de chaque Jetson autorisée dans Milestone</text>
+
+  <rect x="600" y="190" width="390" height="120" rx="8" fill="#fff" stroke="#4c3d73" stroke-width="1.5"/>
+  <text x="795" y="215" font-size="13" font-weight="700" text-anchor="middle">Dashboard Cibest (supervision flotte)</text>
+  <text x="795" y="235" font-size="10" text-anchor="middle" fill="#52606d">ping de toutes les caméras et de tous les Jetson</text>
+  <text x="795" y="252" font-size="10" text-anchor="middle" fill="#52606d">interroge chaque Jetson (:8000 / :8001)</text>
+  <text x="795" y="269" font-size="10" text-anchor="middle" fill="#52606d">comptages et état de chaque train</text>
+  <text x="795" y="291" font-size="10" text-anchor="middle" fill="#c2410c">à adapter : aujourd'hui configuré pour 1 seul Jetson</text>
+
+  <rect x="600" y="350" width="390" height="120" rx="8" fill="#f0f4f8" stroke="#334e68" stroke-width="1.5" stroke-dasharray="5 3"/>
+  <text x="795" y="375" font-size="13" font-weight="700" text-anchor="middle">Paquet d'installation cdgx-x.y.z</text>
+  <text x="795" y="395" font-size="10" text-anchor="middle" fill="#52606d">le même pour tous les Jetson (ou image maître clonée)</text>
+  <text x="795" y="412" font-size="10" text-anchor="middle" fill="#52606d">seuls changent par train : TRAIN_ID (.env)</text>
+  <text x="795" y="429" font-size="10" text-anchor="middle" fill="#52606d">et les caméras / lignes (page web)</text>
+  <text x="795" y="451" font-size="10" text-anchor="middle" fill="#52606d">installé sur place, sans internet</text>
+
+  <!-- Alarms: every Jetson -> Milestone -->
+  <line x1="465" y1="85" x2="598" y2="80" stroke="#c2410c" stroke-width="1.8" stroke-dasharray="6 3" marker-end="url(#fo)"/>
+  <line x1="465" y1="240" x2="598" y2="95" stroke="#c2410c" stroke-width="1.8" stroke-dasharray="6 3" marker-end="url(#fo)"/>
+  <line x1="465" y1="410" x2="598" y2="110" stroke="#c2410c" stroke-width="1.8" stroke-dasharray="6 3" marker-end="url(#fo)"/>
+  <!-- Supervision: Cibest -> every Jetson -->
+  <line x1="598" y1="240" x2="467" y2="120" stroke="#334e68" stroke-width="1.6" marker-end="url(#fa)"/>
+  <line x1="598" y1="250" x2="467" y2="265" stroke="#334e68" stroke-width="1.6" marker-end="url(#fa)"/>
+  <line x1="598" y1="260" x2="467" y2="440" stroke="#334e68" stroke-width="1.6" marker-end="url(#fa)"/>
+</svg>
+<div class="legend">
+  <span style="color:#c2410c">- - - alarmes vers Milestone (TCP 1234)</span>
+  <span style="color:#334e68">—— supervision / consultation par Cibest (HTTP 8000 / 8001, ping)</span>
+</div>
+</div>
+
+<div class="page">
+<h2>2. Détail d'un train (même installation sur chaque Jetson)</h2>
+
+<svg viewBox="0 0 1000 560" width="100%" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#334e68"/>
+    </marker>
+    <marker id="ao" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#c2410c"/>
+    </marker>
+    <marker id="ag" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#7b8794"/>
+    </marker>
+  </defs>
+
+  <!-- Zones -->
+  <rect x="10" y="40" width="640" height="510" rx="10" fill="#f5f8fb" stroke="#9fb3c8" stroke-width="1.5"/>
+  <text x="26" y="62" font-size="14" font-weight="700" fill="#0b3d63">UN TRAIN (ex. RAME-012) — identique dans chaque train</text>
+  <rect x="690" y="40" width="300" height="510" rx="10" fill="#f7f5fb" stroke="#b3a6c8" stroke-width="1.5"/>
+  <text x="706" y="62" font-size="14" font-weight="700" fill="#4c3d73">SOL</text>
+
+  <!-- Jetson -->
+  <rect x="240" y="80" width="390" height="455" rx="8" fill="#ffffff" stroke="#0b3d63" stroke-width="2" stroke-dasharray="6 4"/>
+  <text x="256" y="101" font-size="12.5" font-weight="700" fill="#0b3d63">Jetson TX2 — Docker (docker compose)</text>
+
+  <!-- Cameras -->
+  <rect x="30" y="110" width="160" height="70" rx="6" fill="#ffffff" stroke="#52606d"/>
+  <text x="110" y="138" font-size="12.5" font-weight="700" text-anchor="middle">Caméras IP</text>
+  <text x="110" y="157" font-size="10" text-anchor="middle" fill="#52606d">flux vidéo RTSP</text>
+
+  <!-- MDR-6 -->
+  <rect x="30" y="410" width="160" height="80" rx="6" fill="#ffffff" stroke="#52606d"/>
+  <text x="110" y="438" font-size="12.5" font-weight="700" text-anchor="middle">MDR-6</text>
+  <text x="110" y="456" font-size="10" text-anchor="middle" fill="#52606d">broker MQTT :8883 (TLS)</text>
+  <text x="110" y="472" font-size="10" text-anchor="middle" fill="#52606d">état train, alarmes, santé</text>
+
+  <!-- tx2 -->
+  <rect x="270" y="115" width="330" height="105" rx="6" fill="#e3f4e8" stroke="#1e7b34" stroke-width="1.5"/>
+  <text x="285" y="137" font-size="12.5" font-weight="700">tx2 — comptage passagers</text>
+  <text x="285" y="155" font-size="10" fill="#243b53">YOLOX-Nano sur GPU · suivi · franchissement de ligne</text>
+  <text x="285" y="171" font-size="10" fill="#243b53">page web : ajout caméra RTSP, dessin des lignes</text>
+  <text x="285" y="187" font-size="10" fill="#243b53">recharge caméras + lignes au redémarrage</text>
+  <text x="285" y="207" font-size="10" font-weight="700" fill="#1e7b34">API + page web :8000</text>
+
+  <!-- Postgres -->
+  <rect x="330" y="265" width="270" height="90" rx="6" fill="#e8eef7" stroke="#334e68" stroke-width="1.5"/>
+  <text x="345" y="287" font-size="12.5" font-weight="700">PostgreSQL 16</text>
+  <text x="345" y="305" font-size="10" fill="#243b53">axivis : caméras, lignes, passages</text>
+  <text x="345" y="321" font-size="10" fill="#243b53">mqtt_bridge : état train, alarmes, équipements</text>
+  <text x="345" y="341" font-size="10" fill="#52606d">local uniquement (127.0.0.1:5432)</text>
+
+  <!-- mqtt-service -->
+  <rect x="270" y="400" width="330" height="115" rx="6" fill="#e3f4e8" stroke="#1e7b34" stroke-width="1.5"/>
+  <text x="285" y="422" font-size="12.5" font-weight="700">mqtt-service</text>
+  <text x="285" y="440" font-size="10" fill="#243b53">lit le MDR-6 · état train (vitesse, en station)</text>
+  <text x="285" y="456" font-size="10" fill="#243b53">poignée d'alarme / bouton d'appel → Milestone</text>
+  <text x="285" y="472" font-size="10" fill="#243b53">historique équipements · TRAIN_ID par Jetson</text>
+  <text x="285" y="502" font-size="10" font-weight="700" fill="#1e7b34">API historique :8001</text>
+
+  <!-- Milestone -->
+  <rect x="710" y="400" width="260" height="100" rx="6" fill="#ffffff" stroke="#4c3d73" stroke-width="1.5"/>
+  <text x="840" y="425" font-size="12.5" font-weight="700" text-anchor="middle">Milestone XProtect</text>
+  <text x="840" y="443" font-size="10" text-anchor="middle" fill="#52606d">192.168.254.197</text>
+  <text x="840" y="460" font-size="10" text-anchor="middle" fill="#52606d">Événements génériques TCP :1234</text>
+  <text x="840" y="477" font-size="10" text-anchor="middle" fill="#52606d">alarmes « Poignée » / « Bouton »</text>
+
+  <!-- Cibest -->
+  <rect x="710" y="110" width="260" height="130" rx="6" fill="#ffffff" stroke="#4c3d73" stroke-width="1.5"/>
+  <text x="840" y="135" font-size="12.5" font-weight="700" text-anchor="middle">Dashboard Cibest</text>
+  <text x="840" y="153" font-size="10" text-anchor="middle" fill="#52606d">React + API Node + base</text>
+  <text x="840" y="170" font-size="10" text-anchor="middle" fill="#52606d">supervision : ping caméras, Jetson</text>
+  <text x="840" y="186" font-size="10" text-anchor="middle" fill="#52606d">comptage, état train, alarmes</text>
+  <text x="840" y="203" font-size="10" text-anchor="middle" fill="#52606d">(existant, hors de ce dépôt)</text>
+
+  <!-- 1 RTSP -->
+  <line x1="190" y1="145" x2="268" y2="145" stroke="#334e68" stroke-width="2" marker-end="url(#a)"/>
+  <text x="196" y="137" font-size="10.5" font-weight="700" fill="#334e68">① RTSP</text>
+
+  <!-- 2 MQTT -->
+  <line x1="190" y1="455" x2="268" y2="455" stroke="#334e68" stroke-width="2" marker-end="url(#a)"/>
+  <text x="196" y="447" font-size="10.5" font-weight="700" fill="#334e68">② MQTT</text>
+
+  <!-- 3 start/stop -->
+  <line x1="295" y1="398" x2="295" y2="222" stroke="#334e68" stroke-width="2" marker-end="url(#a)"/>
+  <text x="250" y="300" font-size="10.5" font-weight="700" fill="#334e68">③</text>
+  <text x="250" y="314" font-size="9" fill="#334e68">start/</text>
+  <text x="250" y="325" font-size="9" fill="#334e68">stop</text>
+
+  <!-- 4 DB -->
+  <line x1="465" y1="220" x2="465" y2="263" stroke="#334e68" stroke-width="2" marker-end="url(#a)"/>
+  <line x1="465" y1="400" x2="465" y2="357" stroke="#334e68" stroke-width="2" marker-end="url(#a)"/>
+  <text x="472" y="248" font-size="10.5" font-weight="700" fill="#334e68">④</text>
+  <text x="472" y="385" font-size="10.5" font-weight="700" fill="#334e68">④</text>
+
+  <!-- 5 Milestone -->
+  <line x1="600" y1="455" x2="708" y2="455" stroke="#c2410c" stroke-width="2.2" stroke-dasharray="7 4" marker-end="url(#ao)"/>
+  <text x="606" y="446" font-size="10.5" font-weight="700" fill="#c2410c">⑤ TCP 1234</text>
+  <text x="606" y="472" font-size="9" fill="#c2410c">bloqué par</text>
+  <text x="606" y="483" font-size="9" fill="#c2410c">pare-feu réseau</text>
+
+  <!-- 6 Cibest -> APIs -->
+  <line x1="708" y1="160" x2="602" y2="160" stroke="#334e68" stroke-width="2" marker-end="url(#a)"/>
+  <text x="612" y="152" font-size="10.5" font-weight="700" fill="#334e68">⑥ :8000</text>
+  <polyline points="760,240 760,380 640,380 640,425 602,425" fill="none" stroke="#334e68" stroke-width="2" marker-end="url(#a)"/>
+  <text x="664" y="374" font-size="10.5" font-weight="700" fill="#334e68">⑥ :8001</text>
+
+  <!-- 7 ping -->
+  <polyline points="900,110 900,78 110,78 110,108" fill="none" stroke="#7b8794" stroke-width="1.6" stroke-dasharray="3 3" marker-end="url(#ag)"/>
+  <text x="420" y="73" font-size="10" fill="#7b8794">⑦ ping supervision (caméras, Jetson)</text>
+</svg>
+
+<div class="legend">
+  <span><i class="sw" style="background:#e3f4e8"></i>Conteneur Docker de la solution</span>
+  <span><i class="sw" style="background:#e8eef7"></i>Base de données locale</span>
+  <span><i class="sw" style="background:#fff"></i>Équipement existant</span>
+  <span style="color:#c2410c">- - - Flux à ouvrir côté réseau</span>
+</div>
+</div>
+
+<div class="page compact">
+<h2>3. Les flux (dans chaque train)</h2>
+<table>
+  <tr><th style="width:5%">N°</th><th style="width:28%">Flux</th><th>Contenu</th></tr>
+  <tr><td>①</td><td>Caméras → tx2 (RTSP)</td><td>Vidéo de chaque caméra ajoutée depuis la page web de tx2.</td></tr>
+  <tr><td>②</td><td>MDR-6 → mqtt-service (MQTT TLS :8883)</td><td>Topics <code>train/+/event/#</code> et <code>train/+/health/#</code> : état du train (vitesse, en station, cabine active), position, alarmes (poignée KSA, bouton BA), santé MDR-6.</td></tr>
+  <tr><td>③</td><td>mqtt-service → tx2 (HTTP local)</td><td>Démarre le comptage de toutes les caméras quand <b>train en station ET cabine active</b>, l'arrête sinon. Envoie aussi l'état du train à tx2.</td></tr>
+  <tr><td>④</td><td>tx2 / mqtt-service → PostgreSQL</td><td>Caméras et lignes, chaque passage (entrée/sortie), historique état train, alarmes (avec statut d'envoi Milestone), historique équipements.</td></tr>
+  <tr><td>⑤</td><td>mqtt-service → Milestone (TCP :1234)</td><td>Une ligne par alarme : <code>ALARM_HANDLE;&lt;train&gt;;Ve1;Ve1Sai1;ON</code> / <code>CALL_BUTTON;…</code>. <b>À ouvrir</b> sur le pare-feu entre le réseau des trains et 192.168.254.197.</td></tr>
+  <tr><td>⑥</td><td>Dashboard Cibest → Jetson (HTTP :8000 / :8001)</td><td>Liste des caméras, comptages, vidéo en direct (:8000) ; état du train et historique (:8001).</td></tr>
+  <tr><td>⑦</td><td>Dashboard Cibest → équipements (ping)</td><td>Santé réseau des caméras et du Jetson (déjà en place dans Cibest).</td></tr>
+</table>
+
+<div class="cols">
+<div>
+<h2>4. Fonctionnement attendu</h2>
+<h3>Arrivée en station</h3>
+<ol>
+  <li>Le MDR-6 publie <code>in_station = true</code> et la cabine active.</li>
+  <li>mqtt-service démarre le comptage sur toutes les caméras.</li>
+  <li>tx2 compte chaque passage de ligne (entrée / sortie) et l'enregistre.</li>
+  <li>Au départ du train, le comptage s'arrête.</li>
+</ol>
+<h3>Poignée d'alarme / bouton d'appel</h3>
+<ol>
+  <li>Le MDR-6 publie l'alarme (KSA ou BA, zone, source).</li>
+  <li>mqtt-service l'enregistre puis l'envoie à Milestone.</li>
+  <li>Milestone déclenche l'alarme « Poignée d'alarme » ou « Bouton d'appel ».</li>
+  <li>Si Milestone est injoignable : alarme gardée avec le statut <code>failed</code>, le reste continue.</li>
+</ol>
+<h3>Redémarrage du Jetson (coupure, maintenance)</h3>
+<ol>
+  <li>Docker relance les 3 services automatiquement.</li>
+  <li>tx2 recharge les caméras et lignes depuis la base.</li>
+  <li>Une caméra pas encore prête est réessayée toutes les 10 s.</li>
+</ol>
+</div>
+<div>
+<h2>5. Installation et mise à jour</h2>
+<ol>
+  <li><b>Construction</b> (PC ou Jetson avec internet) : <code>deploy/build-images.sh 1.0.0</code> → un seul fichier <code>cdgx-1.0.0.tar.gz</code> (images Docker + configuration).</li>
+  <li><b>Copie</b> du fichier sur le Jetson (clé USB / scp), sans internet.</li>
+  <li><b>Installation</b> : <code>sudo ./install.sh</code> → installe dans <code>/opt/cdgx</code>, crée <code>.env</code> à la première fois (TRAIN_ID, MILESTONE_HOST).</li>
+  <li><b>Vérification</b> : <code>/opt/cdgx/check.sh</code> (conteneurs, GPU, MDR-6, Milestone).</li>
+  <li><b>Configuration</b> : ajout des caméras et dessin des lignes sur <code>http://&lt;jetson&gt;:8000</code>.</li>
+  <li><b>Mise à jour / retour arrière</b> : relancer <code>install.sh</code> d'une autre version ; les données et le <code>.env</code> sont conservés.</li>
+</ol>
+<p style="margin:4px 0"><b>Réglages par train</b> (<code>/opt/cdgx/.env</code>) : <code>TRAIN_ID</code> (nom du train dans la base et dans Milestone),
+<code>MILESTONE_HOST</code> / <code>MILESTONE_PORT</code>, <code>MQTT_HOST</code> et identifiants du MDR-6. <code>CDGX_VERSION</code> est géré par install.sh.</p>
+<h3>Plusieurs trains en même temps</h3>
+<ol>
+  <li>Chaque Jetson travaille seul : une panne d'un train ne gêne pas les autres.</li>
+  <li>Milestone reconnaît le train grâce au <code>TRAIN_ID</code> dans le message d'alarme.</li>
+  <li>La page web de chaque Jetson affiche son train, son nom et son IP.</li>
+  <li>Cibest doit connaître la liste des Jetson (aujourd'hui une seule adresse) : à adapter.</li>
+</ol>
+</div>
+</div>
+</div>
+
+</body>
+</html>

@@ -1,3 +1,5 @@
+import logging
+import os
 import threading
 import uuid
 from datetime import datetime, timezone
@@ -12,8 +14,11 @@ from .schemas import (
     Instance,
     InstanceCreate,
     InstanceStatus,
+    Source,
     SourceType,
 )
+
+log = logging.getLogger("tx2")
 
 MAX_EVENTS_PER_INSTANCE = 200
 
@@ -36,12 +41,62 @@ class InstanceManager:
         self._lock = threading.Lock()
 
     def create(self, req: InstanceCreate) -> Instance:
-        instance_id = uuid.uuid4().hex[:12]
+        source_uri = req.source.uri
+        if req.source.type == SourceType.file:
+            source_uri = str(resolve_upload_path(req.source.uri))
+        data = self._launch(uuid.uuid4().hex[:12], req, source_uri, datetime.now(timezone.utc))
+        db.record_instance(
+            data.id, req.name, req.source.type.value, source_uri,
+            req.config.dict(), data.created_at,
+        )
+        return data
+
+    def update(self, instance_id: str, req: InstanceCreate) -> Optional[Instance]:
+        """Change a camera's name / address / line: restarts its pipeline
+        under the same id and keeps its counting on/off state."""
+        with self._lock:
+            managed = self._instances.pop(instance_id, None)
+        if not managed:
+            return None
+        was_counting = managed.data.counting
+        if managed.runner:
+            managed.runner.stop()
 
         source_uri = req.source.uri
         if req.source.type == SourceType.file:
             source_uri = str(resolve_upload_path(req.source.uri))
+        data = self._launch(instance_id, req, source_uri, managed.data.created_at)
+        if was_counting:
+            self.start_counting(instance_id)
+        db.update_instance(instance_id, req.name, req.source.type.value, source_uri, req.config.dict())
+        return data
 
+    def restore_from_db(self) -> int:
+        """Restart every instance saved in Postgres, keeping its id (the
+        dashboard and mqtt-service refer to instances by id). Returns how
+        many were restored; a bad row is skipped, not fatal."""
+        restored = 0
+        for row in db.list_instances():
+            with self._lock:
+                if row["id"] in self._instances:
+                    continue
+            try:
+                source_type = SourceType(row["source_type"])
+                # The DB keeps the resolved path for uploaded files; the API
+                # exposes the file_id (its name inside UPLOAD_DIR).
+                uri = os.path.basename(row["source_uri"]) if source_type == SourceType.file else row["source_uri"]
+                req = InstanceCreate(
+                    name=row["name"],
+                    source=Source(type=source_type, uri=uri),
+                    config=row["config"],
+                )
+                self._launch(row["id"], req, row["source_uri"], row["created_at"])
+                restored += 1
+            except Exception as exc:  # noqa: BLE001 - one bad row must not block the others
+                log.warning("Could not restore instance %s: %s", row.get("id"), exc)
+        return restored
+
+    def _launch(self, instance_id: str, req: InstanceCreate, source_uri: str, created_at: datetime) -> Instance:
         data = Instance(
             id=instance_id,
             name=req.name,
@@ -49,7 +104,7 @@ class InstanceManager:
             config=req.config,
             status=InstanceStatus.starting,
             counts=Counts(),
-            created_at=datetime.now(timezone.utc),
+            created_at=created_at,
         )
         managed = _ManagedInstance(data)
 
@@ -92,10 +147,6 @@ class InstanceManager:
             self._instances[instance_id] = managed
 
         runner.start()
-        db.record_instance(
-            instance_id, req.name, req.source.type.value, source_uri,
-            req.config.dict(), data.created_at,
-        )
         return data
 
     def _get_managed(self, instance_id: str) -> Optional[_ManagedInstance]:
@@ -146,6 +197,7 @@ class InstanceManager:
             return False
         if managed.runner:
             managed.runner.stop()
+        db.delete_instance(instance_id)
         return True
 
 

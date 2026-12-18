@@ -15,16 +15,19 @@ fallback after a normal parse fails.
 import json
 import logging
 import os
+import socket
 import ssl
 import threading
 import time
 from contextlib import contextmanager
+from datetime import datetime, timezone
+from typing import Optional
 
 import paho.mqtt.client as mqtt
 import psycopg2
 import psycopg2.extras
 import requests
-from fastapi import FastAPI
+from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -37,7 +40,48 @@ MQTT_USERNAME = os.environ.get("MQTT_USERNAME", "ia_server")
 MQTT_PASSWORD = os.environ.get("MQTT_PASSWORD", "ia_server")
 MQTT_CAFILE = os.environ.get("MQTT_CAFILE", "")
 MQTT_INSECURE = os.environ.get("MQTT_INSECURE", "true").lower() == "true"
-MQTT_TOPIC = os.environ.get("MQTT_TOPIC", "train/+/event/#")
+# Comma-separated. The health topic is separate from the event tree.
+MQTT_TOPICS = [
+    t.strip()
+    for t in (os.environ.get("MQTT_TOPIC") or "train/+/event/#,train/+/health/#").split(",")
+    if t.strip()
+]
+
+
+# Name of THIS train, set per Jetson. The MDR-6 publishes under its own id
+# (train/NVR/...), which can be the same on every train; when TRAIN_ID is set
+# it replaces that id everywhere (database, Milestone message, /state).
+TRAIN_ID = (os.environ.get("TRAIN_ID") or "").strip()
+
+
+def _env_set(name, default):
+    return {v.strip().upper() for v in (os.environ.get(name) or default).split(",") if v.strip()}
+
+
+# --- Alarm classification + Milestone ---------------------------------------
+# alarm_type values seen on the real MDR-6 (verified with the simulator):
+#   KSA = poignee d'alarme (Sai_I<car>SaiHandle<n>)
+#   BA  = bouton d'appel   (Iph_I<car>Sai<n>Pushbutton)
+ALARM_HANDLE_TYPES = _env_set("ALARM_HANDLE_TYPES", "KSA")
+CALL_BUTTON_TYPES = _env_set("CALL_BUTTON_TYPES", "BA")
+
+# Milestone XProtect "Generic Event" data source (TCP). Empty host = disabled.
+MILESTONE_HOST = os.environ.get("MILESTONE_HOST", "")
+MILESTONE_PORT = int(os.environ.get("MILESTONE_PORT") or "1234")
+MILESTONE_TIMEOUT_SECONDS = float(os.environ.get("MILESTONE_TIMEOUT_SECONDS") or "3")
+MILESTONE_SEND_OFF = (os.environ.get("MILESTONE_SEND_OFF") or "true").lower() == "true"
+# Fields: category, train_id, zone, source_id, signal, state (ON/OFF), timestamp
+MILESTONE_EVENT_TEMPLATE = (
+    os.environ.get("MILESTONE_EVENT_TEMPLATE") or "{category};{train_id};{zone};{source_id};{state}"
+)
+
+# --- Doors --------------------------------------------------------------------
+# The door topic/payload is not confirmed yet. Any of these topic kinds are
+# treated as door messages; anything else lands in state["unhandled"] so the
+# real topic can be found with `curl localhost:8001/state`.
+DOOR_KINDS = {k.lower() for k in _env_set("DOOR_TOPIC_KINDS", "doors,door,door_state")}
+DOOR_BOOL_FIELDS = ("doors_open", "door_open", "any_door_open", "all_doors_open", "open")
+DOOR_TEXT_FIELDS = ("state", "door_state", "doors_state", "status")
 
 # --- tx2 (passenger counting) ----------------------------------------------
 TX2_URL = os.environ.get("TX2_URL", "http://localhost:8000").rstrip("/")
@@ -51,11 +95,15 @@ PG_USER = os.environ.get("POSTGRES_USER", "mqtt_bridge")
 PG_PASSWORD = os.environ.get("POSTGRES_PASSWORD", "mqtt_bridge")
 
 HISTORY_SAVE_INTERVAL_SECONDS = 2.0
+HEALTH_SAVE_INTERVAL_SECONDS = 60.0
+MAX_QUERY_ROWS = 5000
 
 state_lock = threading.Lock()
 state = {}
 last_trigger = {"value": None}
 last_history_save = {"value": 0.0}
+last_health_save = {"value": 0.0}
+last_doors = {"value": None}
 
 
 # --- Postgres helpers --------------------------------------------------------
@@ -134,15 +182,26 @@ def save_train_state(train_id):
         log.warning("Failed to save train state history: %s", exc)
 
 
-def save_alarm(train_id, payload):
+def _parse_payload_time(value):
+    """The payload's own clock (timestamp_utc) — kept separately from
+    received_at because the two clocks can be offset."""
+    try:
+        return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return None
+
+
+def save_alarm(train_id, payload, category):
+    """Returns the new row id, or None if the insert failed."""
     try:
         with db_cursor() as cur:
             cur.execute(
                 """
                 INSERT INTO tcms_alarms
                     (train_id, alarm_source_id, alarm_type, alarm_state,
-                     tcms_signal_name, vehicle_zone, raw)
-                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                     tcms_signal_name, vehicle_zone, raw, category, event_time)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                RETURNING id
                 """,
                 (
                     train_id,
@@ -152,10 +211,177 @@ def save_alarm(train_id, payload):
                     payload.get("tcms_signal_name"),
                     payload.get("vehicle_zone"),
                     psycopg2.extras.Json(payload),
+                    category,
+                    _parse_payload_time(payload.get("timestamp_utc")),
                 ),
             )
+            return cur.fetchone()["id"]
     except Exception as exc:
         log.warning("Failed to save alarm: %s", exc)
+        return None
+
+
+def set_alarm_milestone_status(alarm_id, status):
+    if alarm_id is None:
+        return
+    try:
+        with db_cursor() as cur:
+            cur.execute("UPDATE tcms_alarms SET milestone_status = %s WHERE id = %s", (status, alarm_id))
+    except Exception as exc:
+        log.warning("Failed to update milestone status for alarm %s: %s", alarm_id, exc)
+
+
+def save_equipment(train_id, equipment, equipment_state, details):
+    try:
+        with db_cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO equipment_history (train_id, equipment, state, details)
+                VALUES (%s, %s, %s, %s)
+                """,
+                (train_id, equipment, equipment_state, psycopg2.extras.Json(details)),
+            )
+    except Exception as exc:
+        log.warning("Failed to save equipment history: %s", exc)
+
+
+# --- Alarm handle / call button -> Milestone ---------------------------------
+
+def classify_alarm(payload):
+    alarm_type = str(payload.get("alarm_type") or "").upper()
+    if alarm_type in ALARM_HANDLE_TYPES:
+        return "ALARM_HANDLE"
+    if alarm_type in CALL_BUTTON_TYPES:
+        return "CALL_BUTTON"
+    return None
+
+
+def format_milestone_event(category, train_id, payload):
+    return MILESTONE_EVENT_TEMPLATE.format(
+        category=category,
+        train_id=train_id,
+        zone=payload.get("vehicle_zone") or "",
+        source_id=payload.get("alarm_source_id") or "",
+        signal=payload.get("tcms_signal_name") or "",
+        state="ON" if payload.get("alarm_state") else "OFF",
+        timestamp=payload.get("timestamp_utc") or "",
+    )
+
+
+def send_milestone_event(text):
+    with socket.create_connection((MILESTONE_HOST, MILESTONE_PORT), timeout=MILESTONE_TIMEOUT_SECONDS) as sock:
+        sock.sendall((text + "\r\n").encode("utf-8"))
+
+
+def forward_alarm_to_milestone(alarm_id, category, train_id, payload):
+    """Runs on its own thread: a slow/unreachable Milestone must never stall
+    MQTT message handling."""
+    if not MILESTONE_HOST:
+        set_alarm_milestone_status(alarm_id, "disabled")
+        return
+    if not payload.get("alarm_state") and not MILESTONE_SEND_OFF:
+        set_alarm_milestone_status(alarm_id, "skipped")
+        return
+    try:
+        text = format_milestone_event(category, train_id, payload)
+        send_milestone_event(text)
+        log.info("Milestone event sent: %s", text)
+        set_alarm_milestone_status(alarm_id, "sent")
+    except Exception as exc:  # noqa: BLE001 - any failure is recorded, not raised
+        log.warning("Milestone event failed: %s", exc)
+        set_alarm_milestone_status(alarm_id, "failed: %s" % str(exc)[:200])
+
+
+def handle_alarm(train_id, payload):
+    category = classify_alarm(payload)
+    source_id = payload.get("alarm_source_id") or payload.get("tcms_signal_name")
+    with state_lock:
+        active = state.setdefault("active_alarms", {})
+        if payload.get("alarm_state"):
+            active[source_id] = payload
+        else:
+            active.pop(source_id, None)
+
+    log.info(
+        "TCMS ALARM: %s (%s) on %s = %s",
+        payload.get("alarm_type"), category or "other", payload.get("vehicle_zone"), payload.get("alarm_state"),
+    )
+    alarm_id = save_alarm(train_id, payload, category)
+    if category:
+        threading.Thread(
+            target=forward_alarm_to_milestone, args=(alarm_id, category, train_id, payload), daemon=True
+        ).start()
+
+
+# --- Doors / equipment health --------------------------------------------------
+
+def parse_doors_open(payload):
+    """True/False, or None if the payload isn't understood (shape unconfirmed)."""
+    if not isinstance(payload, dict):
+        return None
+    for key in DOOR_BOOL_FIELDS:
+        if isinstance(payload.get(key), bool):
+            return payload[key]
+    for key in DOOR_TEXT_FIELDS:
+        value = payload.get(key)
+        if isinstance(value, str):
+            lowered = value.strip().lower()
+            if lowered in ("open", "opened", "opening"):
+                return True
+            if lowered in ("closed", "close", "closing"):
+                return False
+    return None
+
+
+def push_door_state_to_tx2(train_id, doors_open):
+    payload = {
+        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "doors_open": doors_open,
+        "train_id": train_id,
+    }
+    try:
+        requests.post(TX2_URL + "/api/door-state", json=payload, timeout=5)
+    except requests.RequestException as exc:
+        log.warning("tx2 door-state push failed: %s", exc)
+
+
+def handle_doors(train_id, payload):
+    doors_open = parse_doors_open(payload)
+    with state_lock:
+        state["doors"] = payload
+    if doors_open is None:
+        log.warning("Door message not understood (set DOOR_TOPIC_KINDS / adjust parser): %s", str(payload)[:200])
+        return
+    with state_lock:
+        state["doors_open"] = doors_open
+    if doors_open == last_doors["value"]:
+        return
+    last_doors["value"] = doors_open
+    log.info("Doors %s", "OPEN" if doors_open else "CLOSED")
+    save_equipment(train_id, "doors", "open" if doors_open else "closed", payload)
+    push_door_state_to_tx2(train_id, doors_open)
+
+
+def handle_health(train_id, payload):
+    with state_lock:
+        state["mdr6_health"] = payload
+    now = time.time()
+    if now - last_health_save["value"] < HEALTH_SAVE_INTERVAL_SECONDS:
+        return
+    last_health_save["value"] = now
+    status = None
+    if isinstance(payload, dict):
+        status = payload.get("status") or payload.get("state")
+    save_equipment(train_id, "mdr6", None if status is None else str(status), payload)
+
+
+def note_unhandled(kind, raw):
+    """Remember topics we don't process so the real ones (doors?) can be
+    discovered from /state without a separate MQTT client."""
+    with state_lock:
+        entry = state.setdefault("unhandled", {}).setdefault(kind, {"count": 0})
+        entry["count"] += 1
+        entry["last_payload"] = raw[:500]
 
 
 # --- tx2 integration ----------------------------------------------------------
@@ -257,7 +483,7 @@ def on_connect(client, userdata, flags, rc):
         log.error("MQTT connect failed, rc=%s", rc)
         return
     log.info("Connected to broker %s:%s", MQTT_HOST, MQTT_PORT)
-    client.subscribe(MQTT_TOPIC, qos=1)
+    client.subscribe([(topic, 1) for topic in MQTT_TOPICS])
 
 
 def on_disconnect(client, userdata, rc):
@@ -280,13 +506,14 @@ def on_message(client, userdata, msg):
     parts = topic.split("/")
     if len(parts) < 3 or parts[0] != "train":
         return
-    train_id = parts[1]
+    train_id = TRAIN_ID or parts[1]
     kind = "/".join(parts[2:])
     if kind.startswith("event/"):
         kind = kind[len("event/"):]
 
     with state_lock:
         state["train_id"] = train_id
+        state["mqtt_train_id"] = parts[1]
 
     if kind == "topology":
         with state_lock:
@@ -302,14 +529,13 @@ def on_message(client, userdata, msg):
         with state_lock:
             state["clock"] = payload
     elif kind == "alarm":
-        log.info(
-            "TCMS ALARM: %s on %s = %s",
-            payload.get("alarm_type"), payload.get("vehicle_zone"), payload.get("alarm_state"),
-        )
-        save_alarm(train_id, payload)
+        handle_alarm(train_id, payload)
+    elif kind.lower() in DOOR_KINDS:
+        handle_doors(train_id, payload)
     elif topic.endswith("/health/mdr6"):
-        with state_lock:
-            state["mdr6_health"] = payload
+        handle_health(train_id, payload)
+    else:
+        note_unhandled(kind, raw)
 
 
 def start_mqtt_client():
@@ -358,24 +584,54 @@ def get_state():
         return dict(state)
 
 
-@app.get("/history")
-def get_history(limit: int = 100):
+def query_history(table, limit, from_, to, extra=None):
+    """Newest-first rows of `table` filtered on received_at (from/to are
+    inclusive) plus optional extra {column: value} equality filters."""
+    clauses, params = [], []
+    if from_ is not None:
+        clauses.append("received_at >= %s")
+        params.append(from_)
+    if to is not None:
+        clauses.append("received_at <= %s")
+        params.append(to)
+    for column, value in (extra or {}).items():
+        if value is not None:
+            clauses.append(column + " = %s")
+            params.append(value)
+    where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+    params.append(max(1, min(limit, MAX_QUERY_ROWS)))
     with db_cursor() as cur:
-        cur.execute(
-            "SELECT * FROM train_state_history ORDER BY received_at DESC LIMIT %s",
-            (min(limit, 1000),),
-        )
+        cur.execute("SELECT * FROM " + table + " " + where + " ORDER BY received_at DESC LIMIT %s", params)
         return cur.fetchall()
+
+
+@app.get("/history")
+def get_history(
+    limit: int = 100,
+    from_: Optional[datetime] = Query(None, alias="from"),
+    to: Optional[datetime] = None,
+):
+    return query_history("train_state_history", limit, from_, to)
 
 
 @app.get("/alarms")
-def get_alarms(limit: int = 100):
-    with db_cursor() as cur:
-        cur.execute(
-            "SELECT * FROM tcms_alarms ORDER BY received_at DESC LIMIT %s",
-            (min(limit, 1000),),
-        )
-        return cur.fetchall()
+def get_alarms(
+    limit: int = 100,
+    from_: Optional[datetime] = Query(None, alias="from"),
+    to: Optional[datetime] = None,
+    category: Optional[str] = None,
+):
+    return query_history("tcms_alarms", limit, from_, to, {"category": category})
+
+
+@app.get("/equipment")
+def get_equipment(
+    limit: int = 100,
+    from_: Optional[datetime] = Query(None, alias="from"),
+    to: Optional[datetime] = None,
+    equipment: Optional[str] = None,
+):
+    return query_history("equipment_history", limit, from_, to, {"equipment": equipment})
 
 
 @app.get("/health")

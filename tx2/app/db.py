@@ -93,6 +93,33 @@ def record_instance(instance_id, name, source_type, source_uri, config, created_
         )
 
 
+def list_instances() -> list:
+    """Saved cameras/lines, oldest first — reloaded at startup so a restart
+    (container, reboot) doesn't lose what was configured from the web page."""
+    with _cursor() as cur:
+        cur.execute(
+            "SELECT id, name, source_type, source_uri, config, created_at "
+            "FROM instances ORDER BY created_at"
+        )
+        return cur.fetchall()
+
+
+def update_instance(instance_id, name, source_type, source_uri, config) -> None:
+    with _cursor() as cur:
+        cur.execute(
+            """
+            UPDATE instances SET name = %s, source_type = %s, source_uri = %s, config = %s
+            WHERE id = %s
+            """,
+            (name, source_type, source_uri, psycopg2.extras.Json(config), instance_id),
+        )
+
+
+def delete_instance(instance_id) -> None:
+    with _cursor() as cur:
+        cur.execute("DELETE FROM instances WHERE id = %s", (instance_id,))
+
+
 def record_crossing_event(instance_id, track_id, direction, timestamp) -> None:
     with _cursor() as cur:
         cur.execute(

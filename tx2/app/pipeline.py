@@ -11,6 +11,8 @@ from .tracker import SimpleTracker, make_counter
 OnEvent = Callable[[int, str], None]
 OnStatus = Callable[[InstanceStatus, Optional[str]], None]
 
+SOURCE_RETRY_SECONDS = 10.0
+
 
 def _encode_overlay(frame, counter, tracked, label: str) -> Optional[bytes]:
     counter.draw_shape(frame)
@@ -75,10 +77,15 @@ class InstanceRunner:
         cap = None
         try:
             detector = Detector()
+            # A camera can come up after the Jetson (boot, power cut in the
+            # train): keep retrying instead of giving up on the first failure.
             cap = cv2.VideoCapture(self.source_uri)
-            if not cap.isOpened():
-                self.on_status(InstanceStatus.error, "failed to open source")
-                return
+            while not cap.isOpened():
+                self.on_status(InstanceStatus.error, "failed to open source, retrying")
+                cap.release()
+                if self._stop_event.wait(SOURCE_RETRY_SECONDS):
+                    return
+                cap = cv2.VideoCapture(self.source_uri)
 
             self.on_status(InstanceStatus.running, None)
 

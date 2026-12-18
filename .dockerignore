@@ -1,0 +1,10 @@
+.git
+.claude
+.env
+**/__pycache__
+**/*.pyc
+docs
+deploy/dist
+tx2/uploads
+tx2/weights
+*.patch
