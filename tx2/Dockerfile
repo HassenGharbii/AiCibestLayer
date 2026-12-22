@@ -21,8 +21,12 @@ FROM ${BASE_IMAGE}
 # No PIP_* variables here: the base image ships Ubuntu 18.04's pip 9, which
 # crashes (Exception in _build_session) when PIP_NO_CACHE_DIR is set. The pip
 # flags are passed on each command line instead, which every pip version accepts.
+# LANG/LC_ALL: the image has no locale, so Python 3.6 reads files as ASCII and
+# pip died on a non-ASCII character in requirements.txt (UnicodeDecodeError).
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
+    LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8 \
     OPENBLAS_CORETYPE=ARMV8
 
 # libpq-dev/gcc: in case no psycopg2 wheel exists for aarch64/py3.6 and pip
