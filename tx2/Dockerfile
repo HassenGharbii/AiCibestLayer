@@ -14,10 +14,14 @@
 ARG BASE_IMAGE=nvcr.io/nvidia/l4t-pytorch:r32.6.1-pth1.9-py3
 FROM ${BASE_IMAGE}
 
+# OPENBLAS_CORETYPE: numpy 1.19.5 crashes with "Illegal instruction" on Jetson
+# (and under QEMU emulation at build time) unless OpenBLAS is told which CPU
+# kernel to use. Seen on the real Jetson as signal=ILL when tx2 ran without it.
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
-    PIP_DISABLE_PIP_VERSION_CHECK=1
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    OPENBLAS_CORETYPE=ARMV8
 
 # libpq-dev/gcc: in case no psycopg2 wheel exists for aarch64/py3.6 and pip
 # has to build it. python3-opencv: only installed if the base has no cv2.
