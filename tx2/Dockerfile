@@ -68,6 +68,15 @@ RUN mkdir -p tx2/weights \
  && curl -fsSL -o tx2/weights/yolox_nano.pth \
     https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_nano.pth
 
+# OpenCV. The base image has an EMPTY `cv2` folder, so `import cv2` succeeds
+# without providing anything (the apt install above was skipped, and the
+# detector then died with "module 'cv2' has no attribute 'resize'"). Test for a
+# real function instead of the bare import, and install Ubuntu's build if needed.
+RUN python3 -c "import cv2; cv2.resize" 2>/dev/null \
+ || (apt-get update \
+     && apt-get install -y --no-install-recommends python3-opencv \
+     && rm -rf /var/lib/apt/lists/*)
+
 COPY tx2/__init__.py tx2/__init__.py
 COPY tx2/app tx2/app
 COPY frontend frontend
@@ -77,7 +86,7 @@ COPY frontend frontend
 # mounted from the host by the NVIDIA runtime only when the container runs,
 # so `import torch` fails during a plain `docker build`. The detector imports
 # them lazily, and deploy/install.sh checks them on the Jetson.
-RUN python3 -c "import cv2, fastapi, psycopg2; from tx2.app import main"
+RUN python3 -c "import cv2, fastapi, psycopg2; cv2.resize; cv2.VideoCapture; from tx2.app import main"
 
 EXPOSE 8000
 CMD ["python3", "-m", "uvicorn", "tx2.app.main:app", "--host", "0.0.0.0", "--port", "8000"]
