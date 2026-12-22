@@ -17,10 +17,12 @@ FROM ${BASE_IMAGE}
 # OPENBLAS_CORETYPE: numpy 1.19.5 crashes with "Illegal instruction" on Jetson
 # (and under QEMU emulation at build time) unless OpenBLAS is told which CPU
 # kernel to use. Seen on the real Jetson as signal=ILL when tx2 ran without it.
+#
+# No PIP_* variables here: the base image ships Ubuntu 18.04's pip 9, which
+# crashes (Exception in _build_session) when PIP_NO_CACHE_DIR is set. The pip
+# flags are passed on each command line instead, which every pip version accepts.
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
-    PIP_NO_CACHE_DIR=1 \
-    PIP_DISABLE_PIP_VERSION_CHECK=1 \
     OPENBLAS_CORETYPE=ARMV8
 
 # libpq-dev/gcc: in case no psycopg2 wheel exists for aarch64/py3.6 and pip
@@ -31,13 +33,13 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 # pip 21.3.1 is the last pip for Python 3.6 and understands manylinux2014 wheels.
-RUN python3 -m pip install --upgrade "pip<22"
+RUN python3 -m pip install --no-cache-dir --upgrade "pip<22"
 
 WORKDIR /opt/cdgx
 
 COPY tx2/requirements.txt tx2/requirements.txt
-RUN python3 -m pip install -r tx2/requirements.txt \
- && python3 -m pip install --no-deps yolox
+RUN python3 -m pip install --no-cache-dir --disable-pip-version-check -r tx2/requirements.txt \
+ && python3 -m pip install --no-cache-dir --disable-pip-version-check --no-deps yolox
 
 # Weights baked into the image: the Jetson has no internet to download them.
 RUN mkdir -p tx2/weights \
