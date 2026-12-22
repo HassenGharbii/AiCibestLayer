@@ -52,14 +52,25 @@ FREE_MB="$(df -Pm / | awk 'NR==2 {print $4}')"
 [ "$FREE_MB" -ge 6000 ] || fail "Only ${FREE_MB} MB free on /, need about 6000 MB."
 
 # --- Images + files ------------------------------------------------------------------
-IMAGES="$SRC/cdgx-all-$VERSION.tar"
-[ -f "$IMAGES" ] || fail "Missing $IMAGES"
-if docker image inspect "cdgx/tx2:$VERSION" >/dev/null 2>&1 \
-   && docker image inspect "cdgx/mqtt-service:$VERSION" >/dev/null 2>&1; then
+# Image files on the stick: cdgx-*.tar (tx2 + mqtt-service, or everything in one file)
+# and postgres-*.tar. Every one of them is loaded.
+shopt -s nullglob
+TARS=("$SRC"/cdgx-*.tar "$SRC"/postgres-*.tar)
+[ "${#TARS[@]}" -gt 0 ] || fail "No image file (cdgx-*.tar / postgres-*.tar) next to the script"
+NEED_LOAD=0
+for img in "cdgx/tx2:$VERSION" "cdgx/mqtt-service:$VERSION" "postgres:16-alpine"; do
+  docker image inspect "$img" >/dev/null 2>&1 || NEED_LOAD=1
+done
+if [ "$NEED_LOAD" -eq 0 ]; then
   say "Images $VERSION already loaded"
 else
-  say "Loading the Docker images (a few minutes)"
-  docker load -i "$IMAGES"
+  for t in "${TARS[@]}"; do
+    say "Loading $(basename "$t") (a few minutes)"
+    docker load -i "$t"
+  done
+  for img in "cdgx/tx2:$VERSION" "cdgx/mqtt-service:$VERSION" "postgres:16-alpine"; do
+    docker image inspect "$img" >/dev/null 2>&1 || fail "Image $img is still missing after loading the files"
+  done
 fi
 
 say "Installing files into $INSTALL_DIR"
